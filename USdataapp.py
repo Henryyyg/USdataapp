@@ -768,13 +768,15 @@ def run_cpi_annualised():
 # --------------------------------------------------
 def run_ppi_pce():
     ids = {
-        "PCU5239405239401": "Portfolio Management PPI",
-        "PCU4811114811111": "Air Passenger Transport PPI",
+        "PCU4811114811111": "Air Passenger Transport PPI (NSA)",
         "WPS511101": "Physician Care",
         "WPS511103": "Home Health & Hospice Care",
         "WPS511104": "Hospital Outpatient Care",
         "WPS512101": "Hospital Inpatient Care",
-        "WPS512102": "Nursing Home Care"
+        "WPS512102": "Nursing Home Care",
+        "WPS4511": "Legal Services",
+        "WPU381101": "Hosting and IT Infrastructure (NSA)",
+        "PCU5112105112107": "Game Software Publishing (NSA)"
     }
 
     payload = {
@@ -795,7 +797,11 @@ def run_ppi_pce():
         name = ids[sid]
 
         df = pd.DataFrame(s["data"])
-        df = df[df["period"].str.startswith("M")].copy()
+        if df.empty:
+            continue
+        df = df[df["period"].isin([f"M{i:02d}" for i in range(1, 13)])].copy()
+        if df.empty:
+            continue
 
         df["Date"] = pd.to_datetime(
             df["year"] + "-" + df["period"].str.replace("M", "", regex=False),
@@ -803,17 +809,29 @@ def run_ppi_pce():
             errors="coerce"
         )
         df["Value"] = pd.to_numeric(df["value"], errors="coerce")
-        df = df.sort_values("Date")
-        df[name] = df["Value"].pct_change() * 100
+        df = df.dropna(subset=["Date"]).sort_values("Date")
+        if df.empty:
+            continue
+        df = df.set_index("Date").asfreq("MS").reset_index()
+        df[name] = df["Value"].pct_change(fill_method=None) * 100
 
         dfs.append(df[["Date", name]])
+
+    if not dfs:
+        st.info("No PPI → PCE component data available.")
+        return
 
     final = dfs[0]
     for x in dfs[1:]:
         final = final.merge(x, on="Date", how="outer")
 
     final = final.sort_values("Date", ascending=False).set_index("Date").round(2)
+    final = final.reindex(columns=list(ids.values()))
     final.index = final.index.strftime("%Y-%m")
+    missing = final.columns[final.iloc[0].isna()].tolist()
+    if missing:
+        st.warning("Latest month unavailable for: " + ", ".join(missing))
+    st.caption("NSA series are marked. Legal services is a proxy for the BEA composite.")
 
     st.subheader("PPI → PCE Components (m/m %)")
     st.dataframe(final.head(24), use_container_width=True)
@@ -832,6 +850,7 @@ def run_ppi_pce():
             prev_val = prev[col] if prev is not None else pd.NA
 
             if pd.isna(latest_val):
+                headline_lines.append(f"{col}: N/A")
                 continue
 
             if prev is not None and not pd.isna(prev_val):
